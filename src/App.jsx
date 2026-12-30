@@ -77,6 +77,7 @@ export default function App() {
   const [printMode,   setPrintMode]   = useState(false);
   const [viewUserId,  setViewUserId]  = useState(null);
   const [adminMonth,  setAdminMonth]  = useState(THIS_MONTH);
+  const [yearlyYear,  setYearlyYear]  = useState(String(new Date().getFullYear()));
   useEffect(() => {
     const style = document.createElement("style");
     style.textContent = PRINT_CSS;
@@ -321,10 +322,124 @@ export default function App() {
   adminItems.forEach(i => { if (adminCounts[i.status] !== undefined) adminCounts[i.status]++; });
   const viewingUserEmail = allUsers.find(u => u.uid === viewUserId)?.email || "";
 
+  // ── 年間集計（利用日・実績金額・照合済+精算済）──
+  const yearlyData = (list, year) => {
+    const targets = list.filter(i =>
+      (i.status === "照合済" || i.status === "精算済") &&
+      i.settledAt && i.settledAt.slice(0, 4) === String(year) && i.actualPrice !== "" && i.actualPrice != null
+    );
+    const months = Array.from({ length: 12 }, () => Object.fromEntries(CARDS.map(c => [c, 0])));
+    const cardTotal = Object.fromEntries(CARDS.map(c => [c, 0]));
+    const cardCount = Object.fromEntries(CARDS.map(c => [c, 0]));
+    targets.forEach(i => {
+      const c = getCardType(i);
+      const m = Number(i.settledAt.slice(5, 7)) - 1;
+      const amt = Number(i.actualPrice) || 0;
+      if (m < 0 || m > 11) return;
+      months[m][c] += amt;
+      cardTotal[c] += amt;
+      cardCount[c] += 1;
+    });
+    const grand = CARDS.reduce((s, c) => s + cardTotal[c], 0);
+    return { months, cardTotal, cardCount, grand, count: targets.length };
+  };
+  const yearOptions = (list) => {
+    const ys = new Set([String(new Date().getFullYear())]);
+    list.forEach(i => { if (i.settledAt) ys.add(i.settledAt.slice(0, 4)); });
+    return [...ys].filter(y => /^\d{4}$/.test(y)).sort().reverse();
+  };
+  const downloadYearlyCsv = (list, year) => {
+    const d = yearlyData(list, year);
+    const rows = [["月", ...CARDS, "合計"]];
+    d.months.forEach((m, idx) => rows.push([`${year}-${String(idx+1).padStart(2,"0")}`, ...CARDS.map(c => m[c]), CARDS.reduce((s,c)=>s+m[c],0)]));
+    rows.push(["年間合計", ...CARDS.map(c => d.cardTotal[c]), d.grand]);
+    const csv = "\uFEFF" + rows.map(r => r.join(",")).join("\r\n");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+    a.download = `年間集計_${year}.csv`;
+    a.click();
+  };
+  const renderYearly = (list) => {
+    const years = yearOptions(list);
+    const year = years.includes(yearlyYear) ? yearlyYear : years[0];
+    const d = yearlyData(list, year);
+    const now = new Date();
+    const elapsed = Number(year) === now.getFullYear() ? now.getMonth() + 1 : 12;
+    const maxMonth = Math.max(1, ...d.months.map(m => CARDS.reduce((s, c) => s + m[c], 0)));
+    const yen = (n) => `¥${n.toLocaleString()}`;
+    return (
+      <div className="space-y-3">
+        <div className="bg-white rounded-xl border border-gray-200 p-3 flex items-center gap-2">
+          <select className="flex-1 border border-gray-200 rounded-lg px-3 py-2 text-sm"
+            value={year} onChange={e => setYearlyYear(e.target.value)}>
+            {years.map(y => <option key={y} value={y}>{y}年</option>)}
+          </select>
+          <button onClick={() => downloadYearlyCsv(list, year)}
+            className="border border-gray-200 text-gray-600 px-3 py-2 rounded-lg text-sm">CSV出力</button>
+        </div>
+        <div className="bg-indigo-600 rounded-xl p-4 text-white">
+          <div className="text-sm opacity-80 mb-1">{year}年 カード利用額 合計（{d.count}件）</div>
+          <div className="text-3xl font-bold">{yen(d.grand)}</div>
+          <div className="text-xs opacity-80 mt-1">月平均 {yen(Math.round(d.grand / elapsed))}（{elapsed}か月分）</div>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          {CARDS.map(c => (
+            <div key={c} className="bg-white rounded-xl border border-gray-200 p-3">
+              <div className="text-xs text-gray-500">{c}</div>
+              <div className="text-2xl font-bold text-gray-800 mt-1">{yen(d.cardTotal[c])}</div>
+              <div className="text-xs text-gray-400 mt-1">
+                {d.cardCount[c]}件　月平均 {yen(Math.round(d.cardTotal[c] / elapsed))}
+              </div>
+              <div className="text-xs text-gray-400">
+                年換算 {yen(Math.round(d.cardTotal[c] / elapsed * 12))}
+              </div>
+            </div>
+          ))}
+        </div>
+        <div className="bg-white rounded-xl border border-gray-200 overflow-x-auto">
+          <div className="px-4 py-3 border-b border-gray-100 font-semibold text-sm text-gray-700">月別の内訳</div>
+          <table className="w-full text-xs">
+            <thead>
+              <tr className="bg-gray-50 text-gray-500">
+                <th className="px-3 py-2 text-left">月</th>
+                {CARDS.map(c => <th key={c} className="px-3 py-2 text-right">{c}</th>)}
+                <th className="px-3 py-2 text-right">合計</th>
+              </tr>
+            </thead>
+            <tbody>
+              {d.months.map((m, idx) => {
+                const total = CARDS.reduce((s, c) => s + m[c], 0);
+                return (
+                  <tr key={idx} className="border-t border-gray-50">
+                    <td className="px-3 py-2 text-gray-600">{idx + 1}月</td>
+                    {CARDS.map(c => <td key={c} className="px-3 py-2 text-right text-gray-700">{m[c] ? yen(m[c]) : "—"}</td>)}
+                    <td className="px-3 py-2 text-right font-medium text-gray-800">
+                      {total ? yen(total) : "—"}
+                      <div className="h-1 bg-indigo-100 rounded mt-1"><div className="h-1 bg-indigo-500 rounded" style={{ width: `${total / maxMonth * 100}%` }} /></div>
+                    </td>
+                  </tr>
+                );
+              })}
+              <tr className="border-t border-gray-200 bg-gray-50 font-bold">
+                <td className="px-3 py-2">年間</td>
+                {CARDS.map(c => <td key={c} className="px-3 py-2 text-right">{yen(d.cardTotal[c])}</td>)}
+                <td className="px-3 py-2 text-right">{yen(d.grand)}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div className="text-xs text-gray-400 px-1">
+          ※ 明細照合で「利用日」と「実績金額」が入っている案件（照合済・精算済）を、利用日の年で集計しています。購入済（未照合）の案件は含まれません。
+        </div>
+      </div>
+    );
+  };
+
   const TABS = [
     {id:"list",   label:"案件一覧"},
     {id:"check",  label:"明細照合"},
     {id:"report", label:"報告書"},
+    {id:"yearly", label:"年間集計"},
     ...(isAdmin ? [{id:"admin", label:"管理"}] : []),
   ];
 
@@ -758,6 +873,9 @@ export default function App() {
           </div>
         )}
 
+        {/* 年間集計 */}
+        {tab === "yearly" && renderYearly(items)}
+
         {/* 管理画面 */}
         {tab === "admin" && isAdmin && (
           <div className="space-y-4">
@@ -828,6 +946,8 @@ export default function App() {
                     );
                   })}
                 </div>
+                <div className="font-semibold text-sm text-gray-700 pt-2">📊 年間集計（{viewingUserEmail}）</div>
+                {renderYearly(adminItems)}
               </div>
             )}
           </div>
